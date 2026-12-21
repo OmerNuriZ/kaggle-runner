@@ -1,0 +1,8 @@
+work/
+runs/.watch.lock
+runs/**/*.tmp
+notification.txt
+__pycache__/
+.env
+kaggle.json
+.claude/settings.local.json

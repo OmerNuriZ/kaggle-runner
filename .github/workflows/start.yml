@@ -1,0 +1,19 @@
+# A new request.json was pushed: start a tracking round.
+name: start
+on:
+  push:
+    paths:
+      - "runs/**/request.json"
+permissions:
+  actions: write
+jobs:
+  start:
+    if: github.event.repository.private   # results and the finish-signal token do not belong in a public repo
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      REF: ${{ github.ref_name }}
+    steps:
+      - run: gh workflow run track.yml --ref "$REF"

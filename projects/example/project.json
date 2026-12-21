@@ -1,0 +1,4 @@
+{
+ "description": "Estimates pi in two ways. No GPU, no packages, finishes in seconds.",
+ "kernel_prefix": "kr-example"
+}

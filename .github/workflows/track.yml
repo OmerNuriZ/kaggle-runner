@@ -1,0 +1,54 @@
+# One round: take requests, download finished jobs, send the next ones, commit the results.
+# Started by start.yml and by each Kaggle job when it ends. No schedule, so an idle repo uses no Actions minutes.
+name: track
+on:
+  workflow_dispatch:
+    inputs:
+      slug:
+        description: Kernel that just finished (empty for a normal round)
+        default: ""
+      attempt:
+        description: Retry counter
+        default: "0"
+permissions:
+  contents: write
+  actions: write
+  issues: write
+concurrency:
+  group: track
+  cancel-in-progress: false
+jobs:
+  track:
+    if: github.event.repository.private
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:   # inputs only reach the shell as variables, never pasted into a script
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      REF: ${{ github.ref_name }}
+      WAIT_SLUG: ${{ inputs.slug }}
+      ATTEMPT: ${{ inputs.attempt }}
+    steps:
+      - if: inputs.slug != ''
+        run: sleep 120   # the job signals from its last line; give Kaggle time to save the output
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -q kaggle==2.2.5 six   # kaggle 2.2.5 needs six but does not declare it
+      - id: tick
+        env:
+          KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
+          GH_DISPATCH_TOKEN: ${{ secrets.GH_DISPATCH_TOKEN }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          python runner.py tick --git
+      - if: hashFiles('notification.txt') != ''
+        run: |   # keep one open issue: close the previous notification, then open the new one
+          gh issue list --state open --limit 100 --json number,title --jq '.[] | select(.title == "Kaggle task finished") | .number' \
+            | xargs -r -n1 gh issue close
+          gh issue create --title "Kaggle task finished" --body-file notification.txt
+      - if: steps.tick.outputs.retry == '1'
+        run: |   # Kaggle still shows the job as running: look again, at most 5 times
+          case "$ATTEMPT" in [0-4]) gh workflow run track.yml --ref "$REF" -f slug="$WAIT_SLUG" -f attempt="$((ATTEMPT + 1))" ;; esac

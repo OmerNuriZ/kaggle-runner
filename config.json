@@ -1,0 +1,6 @@
+{
+ "kaggle_user": "your-kaggle-username",
+ "accelerator": "NvidiaTeslaT4",
+ "max_parallel": 2,
+ "tracking": "local"
+}
