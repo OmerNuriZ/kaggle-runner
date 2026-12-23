@@ -6,6 +6,7 @@ on:
       - "runs/**/request.json"
 permissions:
   actions: write
+  contents: read   # lets gh read the repo's default branch
 jobs:
   start:
     if: github.event.repository.private   # results and the finish-signal token do not belong in a public repo

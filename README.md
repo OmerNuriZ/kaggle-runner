@@ -56,6 +56,12 @@ A job file holds your parameters. Three keys are special: `"gpu": true` asks for
 
 With a `repo`, every method gets its own copy: `python runner.py prepare --task T --method M` clones it to `work/T/M`. Change the code there, then queue. Your original repo is never touched.
 
+The package keeps your repo's folders, and `setup` commands run from the package root. If a script writes its output to the current folder but your code looks for it next to the script, change folder first:
+
+```json
+"setup": [["python", "-c", "import os, runpy; os.chdir('src/data'); runpy.run_path('build_db.py', run_name='__main__')"]]
+```
+
 ## Commands
 
 | command | what it does |
