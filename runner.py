@@ -321,7 +321,7 @@ def send(cfg, st, slots):
                     yield f"{m}: WARNING {line}"
             yield f"{m}: sent"
         else:
-            r.update(status="waiting", last_error=last_line(text), not_before=time.time() + backend.RETRY_AFTER)
+            r.update(status="waiting", last_error=last_line(text), not_before=time.time() + backend.retry_after(text))
             yield f"{m}: not sent, will retry ({r['last_error']})"
         save_state(st)
 

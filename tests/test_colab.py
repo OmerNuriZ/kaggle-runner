@@ -196,6 +196,14 @@ class ColabTest(Base):
         write(self.home / "runs/t/state.json", st)
         self.until("complete")
 
+    def test_network_error_is_retried_in_the_next_round(self):
+        self.on_colab("c")
+        write(self.fake / "offline", "")
+        self.tick()
+        self.assertEqual(self.states(), {"c": "waiting"})
+        (self.fake / "offline").unlink()
+        self.until("complete")                               # no 10 minute wait: only a refused machine waits
+
     def test_vm_is_stopped_when_the_job_cannot_start(self):
         self.on_colab("c")
         write(self.fake / "noexec", "")

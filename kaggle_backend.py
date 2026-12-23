@@ -8,7 +8,6 @@ STATUS = {"COMPLETE": "complete", "ERROR": "error", "RUNNING": "running", "QUEUE
           "CANCEL_REQUESTED": "cancelled", "CANCEL_ACKNOWLEDGED": "cancelled"}
 DEFAULT_OUTPUTS = ["metrics.json", "meta.json", "error.json", "pip_freeze.txt", "*.log"]   # models and checkpoints stay on Kaggle
 
-RETRY_AFTER = 0                                            # a rejected job is tried again in the next round
 
 
 def _cli(*args):
@@ -49,6 +48,11 @@ def status(user, slug):
     _, text = _cli("kernels", "status", f"{user}/{slug}")
     m = re.search(r"KernelWorkerStatus\.([A-Z_]+)", text)
     return (STATUS.get(m.group(1), "unknown") if m else "unknown"), text
+
+
+def retry_after(text):
+    """A rejected job is tried again in the next round."""
+    return 0
 
 
 def output_pattern(outputs):

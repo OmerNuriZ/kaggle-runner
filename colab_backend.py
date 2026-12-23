@@ -8,7 +8,7 @@ from pathlib import Path
 
 from kaggle_backend import output_pattern
 
-RETRY_AFTER = 600           # seconds to wait after Colab refused a VM (no free GPU, usage limit)
+NO_MACHINE = ("Allocation refused", "Backend rejected accelerator", "while allocating")   # texts of google-colab-cli 0.8.1
 SILENT_AFTER = 900          # the launcher reports every 30 s; after this long without news the job counts as dead
 START_TIMEOUT = 180
 
@@ -41,6 +41,11 @@ with zipfile.ZipFile(BASE + "/kr_result.zip", "w", zipfile.ZIP_DEFLATED) as z:
                 z.write(path, rel)
 mark("error" if code else "complete")
 '''
+
+
+def retry_after(text):
+    """Seconds to wait before sending again: a refused machine (no free GPU, usage limit) is not back soon, a network error may be."""
+    return 600 if any(m in text for m in NO_MACHINE) else 0
 
 
 def _command():
