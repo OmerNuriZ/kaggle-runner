@@ -1,9 +1,9 @@
 # kaggle-runner
 
-Queue experiments on Kaggle's free GPUs, let them run one after another, and compare the results. Use it from the command line, or tell an AI agent (Claude Code or any tool that reads `AGENTS.md`) what you want to find out and let it write and queue the methods. Nothing is queued until you approve it.
+Queue experiments on Kaggle's free GPUs, optionally with one more running on Google Colab at the same time, let them run one after another, and compare the results. Use it from the command line, or tell an AI agent (Claude Code or any tool that reads `AGENTS.md`) what you want to find out and let it write and queue the methods. Nothing is queued until you approve it.
 
 - Each method is packaged from your code and runs as a **private** Kaggle kernel.
-- The queue survives restarts and never runs more than `max_parallel` jobs at once.
+- The queue survives restarts and never runs more than `max_parallel` jobs at once (Colab has its own limit).
 - Metrics, logs and package versions come back to `runs/`; models and checkpoints stay on Kaggle.
 - Standard library only, plus the Kaggle CLI.
 
@@ -76,6 +76,33 @@ A job that Kaggle rejects stays in the queue and is retried. To drop it, stop `w
 
 `watch` works on any machine that stays on, including your own server.
 
+## Running jobs on Colab (optional)
+
+Any job can run on Google Colab instead, from the same queue and into the same results table:
+
+```
+python runner.py queue --task demo --method random --job projects/example/jobs/random.json --yes
+python runner.py queue --task demo --method grid --job projects/example/jobs/grid.json --on colab --yes
+python runner.py watch
+```
+
+Setup, once (Python 3.12+):
+
+1. `python -m pip install google-colab-cli==0.8.1`
+2. Run `colab sessions` in your own terminal and sign in with your Google account. The CLI keeps the sign-in on your computer; this repo never reads it.
+
+How it differs from Kaggle:
+
+- **Nothing stays on Colab.** `watch` downloads the metrics, logs and your `outputs` patterns, then deletes the VM. Add models or checkpoints to `outputs` (e.g. `["lora/*"]`) or they are lost.
+- `watch` downloads the results, so run it again before Colab's time limit ends (at most 12 hours, often less on the free plan). The job itself keeps going while `watch` is stopped.
+- If Colab takes the VM away, the job becomes `error` and is not sent again by itself.
+- GPUs are not guaranteed. When Colab refuses one, the job waits 10 minutes and tries again. The free plan gives priority to people working in notebooks; read the [Colab FAQ](https://research.google.com/colaboratory/faq.html) before relying on it.
+- `colab_gpu` (default `T4`) and `colab_max_parallel` (default 1) are set in `config.json`.
+- Kaggle `datasets`, `competitions` and GitHub tracking do not work with Colab jobs.
+- Google supports its CLI on Linux and macOS. On Windows it is untested here; if it fails, run this repo inside WSL.
+
+To cancel a job, run `colab stop -s <session>` with the name shown by `queue`.
+
 ## Tracking while your computer is off (optional)
 
 GitHub Actions can do the work of `watch`. In your **private** copy:
@@ -97,4 +124,4 @@ GitHub Actions can do the work of `watch`. In your **private** copy:
 
 ## Tests
 
-`python -m unittest discover tests` uses a fake Kaggle CLI and never touches your account.
+`python -m unittest discover tests` uses fake Kaggle and Colab CLIs and never touches your accounts.

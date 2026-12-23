@@ -1,11 +1,14 @@
 """Everything that talks to Kaggle: push, status, pull.
-To run jobs somewhere else (your own server, another cloud), write a second module with these three functions."""
+colab_backend.py has the same functions for Google Colab. To run jobs somewhere else (your own server, another cloud), add another module
+like these two and list it in BACKENDS in runner.py."""
 import importlib.util, json, os, re, shutil, subprocess, sys, tempfile
 from pathlib import Path
 
 STATUS = {"COMPLETE": "complete", "ERROR": "error", "RUNNING": "running", "QUEUED": "queued",
           "CANCEL_REQUESTED": "cancelled", "CANCEL_ACKNOWLEDGED": "cancelled"}
 DEFAULT_OUTPUTS = ["metrics.json", "meta.json", "error.json", "pip_freeze.txt", "*.log"]   # models and checkpoints stay on Kaggle
+
+RETRY_AFTER = 0                                            # a rejected job is tried again in the next round
 
 
 def _cli(*args):
@@ -48,10 +51,19 @@ def status(user, slug):
     return (STATUS.get(m.group(1), "unknown") if m else "unknown"), text
 
 
+def output_pattern(outputs):
+    globs = "|".join(re.escape(g).replace(r"\*", ".*") for g in [*DEFAULT_OUTPUTS, *outputs])
+    return rf"^(.*/)?({globs})$"
+
+
 def pull(user, slug, dest, outputs=()):
     """Download the small result files (plus the given glob patterns). Returns file names, empty if the download failed."""
-    globs = "|".join(re.escape(g).replace(r"\*", ".*") for g in [*DEFAULT_OUTPUTS, *outputs])
     dest = Path(dest)
     dest.mkdir(parents=True, exist_ok=True)
-    code, _ = _cli("kernels", "output", f"{user}/{slug}", "-p", str(dest), "--file-pattern", rf"^(.*/)?({globs})$")
+    code, _ = _cli("kernels", "output", f"{user}/{slug}", "-p", str(dest), "--file-pattern", output_pattern(outputs))
     return [] if code else sorted(p.relative_to(dest).as_posix() for p in dest.rglob("*") if p.is_file())
+
+
+def release(user, slug):
+    """Nothing to stop: Kaggle ends the machine with the job."""
+    return True, ""

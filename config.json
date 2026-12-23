@@ -2,5 +2,7 @@
  "kaggle_user": "your-kaggle-username",
  "accelerator": "NvidiaTeslaT4",
  "max_parallel": 2,
+ "colab_gpu": "T4",
+ "colab_max_parallel": 1,
  "tracking": "local"
 }

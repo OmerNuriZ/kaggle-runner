@@ -4,7 +4,9 @@
    "Bash(*runner.py*--yes*)",
    "PowerShell(*runner.py*--yes*)",
    "Bash(*kaggle*kernels*push*)",
-   "PowerShell(*kaggle*kernels*push*)"
+   "PowerShell(*kaggle*kernels*push*)",
+   "Bash(colab *)",
+   "PowerShell(colab *)"
   ]
  }
 }

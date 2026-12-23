@@ -35,14 +35,14 @@ def write(path, data):
     path.write_text(data if isinstance(data, str) else json.dumps(data), encoding="utf-8")
 
 
-class RunnerTest(unittest.TestCase):
+class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         self.home, self.fake = self.tmp / "ho me ğ", self.tmp / "fake"     # spaces and non-ASCII paths must work
         self.fake.mkdir()
         self.home.mkdir()
-        for f in ("runner.py", "kaggle_backend.py", "kaggle_entry.py"):
+        for f in ("runner.py", "kaggle_backend.py", "colab_backend.py", "kaggle_entry.py"):
             shutil.copy(SRC / f, self.home / f)
         self.config()
         write(self.home / "projects/demo/project.json", {"kernel_prefix": "kr"})
@@ -59,7 +59,7 @@ class RunnerTest(unittest.TestCase):
 
     def run_cli(self, *args, ok=True, cwd=None):
         r = subprocess.run([sys.executable, "runner.py", *args], cwd=cwd or self.home, env=self.env,
-                           capture_output=True, text=True, encoding="utf-8")
+                           capture_output=True, text=True, encoding="utf-8", timeout=60)
         self.assertEqual(r.returncode == 0, ok, f"{args}: {r.returncode}\n{r.stdout}{r.stderr}")
         return r.stdout + r.stderr
 
@@ -85,6 +85,8 @@ class RunnerTest(unittest.TestCase):
     def kernel(self, slug, status):
         (self.fake / slug).write_text(status)
 
+
+class RunnerTest(Base):
     # --- queue ---
     def test_queue_without_yes_is_a_dry_run(self):
         out = self.queue("a", yes=False)

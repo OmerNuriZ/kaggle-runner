@@ -1,6 +1,8 @@
 work/
 runs/.watch.lock
 runs/**/*.tmp
+runs/**/colab.log
+runs/**/colab_launcher.py
 notification.txt
 __pycache__/
 .env
