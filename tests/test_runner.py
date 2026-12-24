@@ -42,7 +42,7 @@ class Base(unittest.TestCase):
         self.home, self.fake = self.tmp / "ho me ğ", self.tmp / "fake"     # spaces and non-ASCII paths must work
         self.fake.mkdir()
         self.home.mkdir()
-        for f in ("runner.py", "kaggle_backend.py", "colab_backend.py", "kaggle_entry.py"):
+        for f in ("runner.py", "kaggle_backend.py", "colab_backend.py", "job_entry.py"):
             shutil.copy(SRC / f, self.home / f)
         self.config()
         write(self.home / "projects/demo/project.json", {"kernel_prefix": "kr"})

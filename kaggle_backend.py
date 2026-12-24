@@ -1,12 +1,32 @@
-"""Everything that talks to Kaggle: push, status, pull.
-colab_backend.py has the same functions for Google Colab. To run jobs somewhere else (your own server, another cloud), add another module
-like these two and list it in BACKENDS in runner.py."""
+"""Everything that talks to Kaggle. colab_backend.py offers the same names for Google Colab.
+
+A backend module provides: NAME, DEFAULTS (its config.json keys), GPU_SETTING, LIMIT_SETTING, STOP_AFTER, SAME_NAME_KEEPS_RESULT,
+check(project, cfg), describe(user, slug), notes(project, size), push, status, retry_after, pull, release.
+To run jobs somewhere else (your own server, another cloud), write another module like these two and list it in BACKENDS in runner.py."""
 import importlib.util, json, os, re, shutil, subprocess, sys, tempfile
 from pathlib import Path
 
 STATUS = {"COMPLETE": "complete", "ERROR": "error", "RUNNING": "running", "QUEUED": "queued",
           "CANCEL_REQUESTED": "cancelled", "CANCEL_ACKNOWLEDGED": "cancelled"}
-DEFAULT_OUTPUTS = ["metrics.json", "meta.json", "error.json", "pip_freeze.txt", "*.log"]   # models and checkpoints stay on Kaggle
+NAME = "Kaggle"
+DEFAULTS = {"accelerator": "NvidiaTeslaT4", "max_parallel": 2}
+GPU_SETTING, LIMIT_SETTING = "accelerator", "max_parallel"
+STOP_AFTER = False                  # Kaggle ends the machine with the job
+SAME_NAME_KEEPS_RESULT = True       # a kernel sent again under the same name still shows the old version's result for a while
+
+
+def check(project, cfg):
+    """Why this project cannot run here, or an empty string."""
+    return ""
+
+
+def describe(user, slug):
+    return f"kernel:   {user}/{slug} (private)"
+
+
+def notes(project, size):
+    """Lines for the queue summary. Models and checkpoints stay on Kaggle, so nothing is said about them."""
+    return ["WARNING: Kaggle may reject code this large; put big files in a Kaggle dataset"] if size > 900_000 else []
 
 
 
@@ -55,16 +75,11 @@ def retry_after(text):
     return 0
 
 
-def output_pattern(outputs):
-    globs = "|".join(re.escape(g).replace(r"\*", ".*") for g in [*DEFAULT_OUTPUTS, *outputs])
-    return rf"^(.*/)?({globs})$"
-
-
-def pull(user, slug, dest, outputs=()):
-    """Download the small result files (plus the given glob patterns). Returns file names, empty if the download failed."""
+def pull(user, slug, dest, pattern):
+    """Download the result files whose path matches pattern (a regex from runner.py). Returns file names, empty if it failed."""
     dest = Path(dest)
     dest.mkdir(parents=True, exist_ok=True)
-    code, _ = _cli("kernels", "output", f"{user}/{slug}", "-p", str(dest), "--file-pattern", output_pattern(outputs))
+    code, _ = _cli("kernels", "output", f"{user}/{slug}", "-p", str(dest), "--file-pattern", pattern)
     return [] if code else sorted(p.relative_to(dest).as_posix() for p in dest.rglob("*") if p.is_file())
 
 

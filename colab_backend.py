@@ -6,8 +6,11 @@ everything with the VM: results are downloaded first, then release() stops it.""
 import json, os, re, shutil, subprocess, sys, sysconfig, tempfile, time, zipfile
 from pathlib import Path
 
-from kaggle_backend import output_pattern
-
+NAME = "Colab"
+DEFAULTS = {"colab_gpu": "T4", "colab_max_parallel": 1}
+GPU_SETTING, LIMIT_SETTING = "colab_gpu", "colab_max_parallel"
+STOP_AFTER = True                   # the VM keeps running (and counting) until it is stopped
+SAME_NAME_KEEPS_RESULT = False      # every send makes a new VM
 NO_MACHINE = ("Allocation refused", "Backend rejected accelerator", "while allocating")   # texts of google-colab-cli 0.8.1
 SILENT_AFTER = 900          # the launcher reports every 30 s; after this long without news the job counts as dead
 START_TIMEOUT = 180
@@ -41,6 +44,24 @@ with zipfile.ZipFile(BASE + "/kr_result.zip", "w", zipfile.ZIP_DEFLATED) as z:
                 z.write(path, rel)
 mark("error" if code else "complete")
 '''
+
+
+def check(project, cfg):
+    """Why this project cannot run here, or an empty string."""
+    if project["datasets"] or project["competitions"]:
+        return "Kaggle datasets and competitions are not available on Colab; let your code download the data"
+    if cfg["tracking"] != "local":
+        return 'Colab jobs need "tracking": "local": the Colab sign-in stays on your computer'
+    return ""
+
+
+def describe(user, slug):
+    return f"runs on:  Colab, session {slug}"
+
+
+def notes(project, size):
+    return [f"keep:     metrics, logs{''.join(', ' + o for o in project['outputs'])}. Everything else is deleted with the Colab VM "
+            "(add patterns to 'outputs' in project.json)"]
 
 
 def retry_after(text):
@@ -88,18 +109,18 @@ def push(package, request, user, accelerator, notify=None):
     code, text = _cli("new", "-s", slug, *(["--gpu", accelerator] if request["gpu"] else []), timeout=1200)
     ok = not code
     if ok:
-        ok, text = _start(Path(package), slug, request["outputs"])
+        ok, text = _start(Path(package), slug, request["pattern"])
     if not ok:
         release(user, slug)
     return ok, text
 
 
-def _start(package, slug, outputs):
+def _start(package, slug, pattern):
     code, text = _cli("upload", "-s", slug, str(package / "main.py"), "content/kr_main.py")
     if code:
         return False, text
     launcher, log = package / "colab_launcher.py", package / "colab.log"
-    launcher.write_text(LAUNCHER.format(config=json.dumps({"slug": slug, "pattern": output_pattern(outputs)})), encoding="utf-8")
+    launcher.write_text(LAUNCHER.format(config=json.dumps({"slug": slug, "pattern": pattern})), encoding="utf-8")
     # 'colab exec' waits for the job, so it runs on its own; the VM keeps working even if this process dies.
     detach = {"creationflags": subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" \
         else {"start_new_session": True}
@@ -142,8 +163,8 @@ def status(user, slug):
     return ("absent" if not code and "File or directory not found" in text else "unknown"), text
 
 
-def pull(user, slug, dest, outputs=()):
-    """Download the small result files (plus the given patterns, chosen at launch). Empty list: failed, try again."""
+def pull(user, slug, dest, pattern):
+    """Download the result files. They were picked on the VM with the pattern given to push. Empty list: failed, try again."""
     dest = Path(dest)
     dest.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:

@@ -18,6 +18,8 @@ import colab_backend, kaggle_backend
 HERE = Path(__file__).resolve().parent
 RUNS = HERE / "runs"
 BACKENDS = {"kaggle": kaggle_backend, "colab": colab_backend}
+DEFAULT_BACKEND = "kaggle"
+DEFAULT_OUTPUTS = ["metrics.json", "meta.json", "error.json", "pip_freeze.txt", "*.log"]   # always downloaded, on every backend
 TERMINAL = {"complete", "error", "cancelled"}
 ACTIVE = {"sending", "queued", "running"}
 NAME = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
@@ -34,8 +36,8 @@ try:
     zipfile.ZipFile(io.BytesIO(base64.b64decode(PAYLOAD))).extractall(ROOT)
     sys.path.insert(0, ROOT)
     os.chdir(ROOT)
-    import kaggle_entry
-    kaggle_entry.main(JOB, ROOT)
+    import job_entry
+    job_entry.main(JOB, ROOT)
 finally:
     if NOTIFY:   # also after an error: start the next GitHub Actions round
         import urllib.request
@@ -61,7 +63,7 @@ def write_json(path, data):
 
 
 def config():
-    c = {"accelerator": "NvidiaTeslaT4", "max_parallel": 2, "colab_gpu": "T4", "colab_max_parallel": 1, "tracking": "local", **read_json(HERE / "config.json")}
+    c = {"tracking": "local", **{k: v for b in BACKENDS.values() for k, v in b.DEFAULTS.items()}, **read_json(HERE / "config.json")}
     if c.get("kaggle_user") in (None, "", "your-kaggle-username"):
         sys.exit("Set kaggle_user in config.json to your Kaggle username.")
     if c["tracking"] not in ("local", "github"):
@@ -117,7 +119,7 @@ def cmd_prepare(a):
 
 def collect_files(project, work):
     """{path in package: file}. Repo copy: tracked + new files, but nothing git-ignored. Project folder: all but jobs/."""
-    files = {"kaggle_entry.py": HERE / "kaggle_entry.py"}
+    files = {"job_entry.py": HERE / "job_entry.py"}
     sources = []
     if work:
         listed = git(work, "ls-files", "-z", "-co", "--exclude-standard", check=True).stdout.split("\0")
@@ -167,11 +169,9 @@ def cmd_queue(a):
     slug = f"{project['kernel_prefix']}-{a.task}-{a.method}"
     if not NAME.fullmatch(slug) or not 5 <= len(slug) <= 50:
         sys.exit(f"kernel name {slug!r} must be 5-50 characters: lowercase letters, digits, single hyphens")
-    if a.on == "colab":
-        if project["datasets"] or project["competitions"]:
-            sys.exit("Kaggle datasets and competitions are not available on Colab; let your code download the data")
-        if cfg["tracking"] != "local":
-            sys.exit('Colab jobs need "tracking": "local": the Colab sign-in stays on your computer')
+    backend = BACKENDS[a.on]
+    if problem := backend.check(project, cfg):
+        sys.exit(problem)
     d, work = RUNS / a.task / a.method, None
     if project["repo"]:
         work = HERE / "work" / a.task / a.method
@@ -188,17 +188,13 @@ def cmd_queue(a):
     gpu = job.get("gpu", False)
     if not isinstance(gpu, bool):
         sys.exit('job file: "gpu" must be true or false')
-    where = f"Colab, session {slug}" if a.on == "colab" else f"{cfg['kaggle_user']}/{slug} (private)"
-    print(f"{'runs on: ' if a.on == 'colab' else 'kernel:  '} {where}\nGPU:      {accelerator(cfg, a.on) if gpu else 'no'}\n"
+    print(f"{backend.describe(cfg['kaggle_user'], slug)}\nGPU:      {accelerator(cfg, a.on) if gpu else 'no'}\n"
           f"job:      {json.dumps(read_json(a.job), ensure_ascii=False)}\n"
           f"data:     {', '.join(project['datasets'] + project['competitions']) or '-'}\n"
           f"code:     commit {job['commit']}{' + uncommitted changes' if job['dirty'] else ''}, sha {job['code_sha256']}\n"
           f"files:    {', '.join(files)}\nsize:     {len(main_py) // 1024} KB")
-    if a.on == "colab":
-        print(f"keep:     metrics, logs{''.join(', ' + o for o in project['outputs'])}. Everything else is deleted with the Colab VM "
-              "(add patterns to 'outputs' in project.json)")
-    elif len(main_py) > 900_000:
-        print("WARNING: Kaggle may reject code this large; put big files in a Kaggle dataset")
+    for line in backend.notes(project, len(main_py)):
+        print(line)
     if not a.yes:
         print("\nNothing was queued. Add --yes to queue it.")
         return
@@ -219,11 +215,17 @@ def cmd_queue(a):
 # --- state ---
 
 def backend_of(r):
-    return r.get("backend", "kaggle")                       # requests written before Colab support have no backend
+    return r.get("backend", DEFAULT_BACKEND)               # requests written before Colab support have no backend
 
 
 def accelerator(cfg, name):
-    return cfg["colab_gpu" if name == "colab" else "accelerator"]
+    return cfg[BACKENDS[name].GPU_SETTING]
+
+
+def output_pattern(r):
+    """Regex for the result files to download: the defaults plus the project's 'outputs' globs. The same on every backend."""
+    globs = "|".join(re.escape(g).replace(r"\*", ".*") for g in [*DEFAULT_OUTPUTS, *r.get("outputs", [])])
+    return rf"^(.*/)?({globs})$"
 
 
 def now():
@@ -261,13 +263,13 @@ def ingest(st):
 
 
 def refresh(cfg, st):
-    """Ask about active jobs, download finished ones, then stop their Colab VMs. An unknown answer changes nothing."""
+    """Ask about active jobs, download finished ones, then stop machines that stay on (Colab). An unknown answer changes nothing."""
     for m, r in st["methods"].items():
         if r["status"] not in ACTIVE:
             continue
         backend = BACKENDS[backend_of(r)]
         s, text = backend.status(cfg["kaggle_user"], r["slug"])
-        if r["status"] == "sending" and s in ("absent", "lost"):    # stopped before the job started on Colab
+        if r["status"] == "sending" and s in ("absent", "lost"):    # stopped before the job started on its machine
             r["status"] = "waiting"
             yield f"{m}: interrupted while sending, starting over"
         elif s == "lost":
@@ -275,16 +277,16 @@ def refresh(cfg, st):
             yield f"{m}: error ({text})"
         elif s in ("unknown", "absent"):
             yield f"{m}: status unknown, will retry ({last_line(text)})"
-        elif r["status"] == "sending" and r["rerun"] and s in TERMINAL and backend is kaggle_backend:
+        elif r["status"] == "sending" and r["rerun"] and s in TERMINAL and backend.SAME_NAME_KEEPS_RESULT:
             # Stopped during a re-send: this result may belong to the previous version, so do not accept it.
             r.update(status="error", last_error="interrupted while sending; queue it again")
             yield f"{m}: {r['last_error']}"
         elif s in TERMINAL:
-            files = backend.pull(cfg["kaggle_user"], r["slug"], RUNS / st["task"] / m / "output", r["outputs"])
+            files = backend.pull(cfg["kaggle_user"], r["slug"], RUNS / st["task"] / m / "output", output_pattern(r))
             if not files:
                 yield f"{m}: {s}, download failed, will retry"
                 continue
-            r.update(status=s, finished_at=now(), files=files, **({"release": True} if backend is colab_backend else {}))
+            r.update(status=s, finished_at=now(), files=files, **({"release": True} if backend.STOP_AFTER else {}))
             yield f"{m}: {s}"
         else:
             r["status"] = s
@@ -295,7 +297,7 @@ def refresh(cfg, st):
             if ok:
                 del r["release"]
             else:
-                yield f"{m}: could not stop the Colab VM, will retry ({last_line(text)})"
+                yield f"{m}: could not stop the {BACKENDS[backend_of(r)].NAME} machine, will retry ({last_line(text)})"
 
 
 def send(cfg, st, slots):
@@ -310,7 +312,7 @@ def send(cfg, st, slots):
                       "slug": r["slug"], "token": os.environ["GH_DISPATCH_TOKEN"]}
         r["status"] = "sending"
         save_state(st)                                      # if we stop here, the next round asks first instead of sending twice
-        ok, text = backend.push(RUNS / st["task"] / m / "package", r, cfg["kaggle_user"], accelerator(cfg, name), notify)
+        ok, text = backend.push(RUNS / st["task"] / m / "package", {**r, "pattern": output_pattern(r)}, cfg["kaggle_user"], accelerator(cfg, name), notify)
         r.pop("last_error", None)
         if ok:
             r.update(status="queued", sent_at=now())
@@ -337,7 +339,7 @@ def tick_all(cfg):
     jobs = [r for st in states for r in st["methods"].values()]
     active = lambda name: sum(r["status"] in ACTIVE and backend_of(r) == name for r in jobs)
     for st in states:
-        log(st, send(cfg, st, {"kaggle": cfg["max_parallel"] - active("kaggle"), "colab": cfg["colab_max_parallel"] - active("colab")}))
+        log(st, send(cfg, st, {n: cfg[b.LIMIT_SETTING] - active(n) for n, b in BACKENDS.items()}))
         if st["methods"] and not st.get("finished") and all(r["status"] in TERMINAL for r in st["methods"].values()):
             st["finished"] = now()
             save_state(st)
@@ -438,7 +440,7 @@ def cmd_status(a):
         for p in RUNS.glob(f"{t}/*/request.json"):
             if methods.get(p.parent.name, {}).get("queued_at") != read_json(p)["queued_at"]:
                 methods[p.parent.name] = {"status": "waiting", "backend": backend_of(read_json(p))}
-        rows += [f"{t}/{m}: {r['status']}" + (" on Colab" if backend_of(r) == "colab" else "") + (f"  ({r['last_error']})" if r.get("last_error") else "") for m, r in sorted(methods.items())]
+        rows += [f"{t}/{m}: {r['status']}" + (f" on {BACKENDS[backend_of(r)].NAME}" if backend_of(r) != DEFAULT_BACKEND else "") + (f"  ({r['last_error']})" if r.get("last_error") else "") for m, r in sorted(methods.items())]
     print("\n".join(rows) or "The queue is empty.")
 
 

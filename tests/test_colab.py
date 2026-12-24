@@ -116,14 +116,14 @@ class ColabTest(Base):
         self.assertIn("| k |", table)
 
     def test_limits_are_separate(self):
-        self.config(max_parallel=1)
+        self.config(max_parallel=2)                          # Colab keeps its own default of 1: the two limits differ
         self.slow_job()
         for m in ("c", "d"):
             self.on_colab(m)
-        for m in ("k", "l"):
+        for m in ("k", "l", "n"):
             self.queue(m)
         self.tick()
-        self.assertEqual(self.states(), {"c": "queued", "d": "waiting", "k": "queued", "l": "waiting"})
+        self.assertEqual(self.states(), {"c": "queued", "d": "waiting", "k": "queued", "l": "queued", "n": "waiting"})
 
     def test_gpu_only_on_request(self):
         self.config(colab_gpu="L4")

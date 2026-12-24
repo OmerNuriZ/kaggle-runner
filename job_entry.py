@@ -1,4 +1,4 @@
-"""Runs on Kaggle, inside the unpacked package. The generated main.py calls main(JOB, ROOT).
+"""Runs on the job's machine (Kaggle or Colab), inside the unpacked package. The generated main.py calls main(JOB, ROOT).
 pip install -> setup commands -> your module's run(job, root, out) -> metrics.json + meta.json (or error.json)."""
 import importlib, json, platform, subprocess, sys, time, traceback
 from pathlib import Path
