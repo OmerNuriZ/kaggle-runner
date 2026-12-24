@@ -1,7 +1,7 @@
 """Everything that talks to Kaggle. colab_backend.py offers the same names for Google Colab.
 
 A backend module provides: NAME, DEFAULTS (its config.json keys), GPU_SETTING, LIMIT_SETTING, STOP_AFTER, SAME_NAME_KEEPS_RESULT,
-check(project, cfg), describe(user, slug), notes(project, size), push, status, retry_after, pull, release.
+check(project, cfg), describe(user, slug), notes(project, size), push, status, retry_after, pull, pull_partial, release.
 To run jobs somewhere else (your own server, another cloud), write another module like these two and list it in BACKENDS in runner.py."""
 import importlib.util, json, os, re, shutil, subprocess, sys, tempfile
 from pathlib import Path
@@ -81,6 +81,11 @@ def pull(user, slug, dest, pattern):
     dest.mkdir(parents=True, exist_ok=True)
     code, _ = _cli("kernels", "output", f"{user}/{slug}", "-p", str(dest), "--file-pattern", pattern)
     return [] if code else sorted(p.relative_to(dest).as_posix() for p in dest.rglob("*") if p.is_file())
+
+
+def pull_partial(user, slug, dest, since):
+    """Kaggle gives no files before the job ends."""
+    return since, []
 
 
 def release(user, slug):

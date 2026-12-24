@@ -3,11 +3,12 @@
 Each job gets its own Colab session (a VM), named like the Kaggle kernel. A small launcher runs main.py there, keeps the
 notebook kernel busy so Colab does not treat the VM as idle, and writes kr_status.json. Unlike Kaggle, Colab deletes
 everything with the VM: results are downloaded first, then release() stops it."""
-import json, os, re, shutil, subprocess, sys, sysconfig, tempfile, time, zipfile
+import json, os, re, shutil, subprocess, sys, sysconfig, tempfile, time, zipfile, zlib
 from pathlib import Path
 
 NAME = "Colab"
-DEFAULTS = {"colab_gpu": "T4", "colab_max_parallel": 1}
+DEFAULTS = {"colab_gpu": "T4", "colab_max_parallel": 1,
+            "colab_partial_every": 600, "colab_partial_max_mb": 10}   # small files of a running job; every 0 = off
 GPU_SETTING, LIMIT_SETTING = "colab_gpu", "colab_max_parallel"
 STOP_AFTER = True                   # the VM keeps running (and counting) until it is stopped
 SAME_NAME_KEEPS_RESULT = False      # every send makes a new VM
@@ -21,29 +22,57 @@ C = json.loads({config!r})
 BASE = "/content"
 OUT = BASE + "/kr_out"
 os.makedirs(OUT, exist_ok=True)
-def mark(state):
+KEPT = {{}}
+def mark(state, **extra):
+    KEPT.update(extra)
     with open(BASE + "/kr_status.tmp", "w") as f:
-        json.dump(dict(state=state, time=time.time()), f)
+        json.dump(dict(KEPT, state=state, time=time.time()), f)
     os.replace(BASE + "/kr_status.tmp", BASE + "/kr_status.json")
+def pack(target, limit=None):
+    with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as z:
+        for folder, _, names in os.walk(OUT):
+            for name in names:
+                path = os.path.join(folder, name)
+                rel = os.path.relpath(path, OUT).replace(os.sep, "/")
+                if not re.match(C["pattern"], rel):
+                    continue
+                try:
+                    if limit is None or os.path.getsize(path) <= limit:
+                        z.write(path, rel)
+                except (OSError, ValueError):        # ValueError: zip cannot store a date before 1980
+                    if limit is None:           # a running job may rename or delete a file; the final result must not skip one
+                        raise
 mark("running")
 with open(OUT + "/" + C["slug"] + ".log", "w") as log:
     p = subprocess.Popen([sys.executable, "-u", BASE + "/kr_main.py"], stdout=log, stderr=subprocess.STDOUT,
                          env=dict(os.environ, KR_OUT_DIR=OUT, KR_PKG_ROOT=BASE + "/kr_pkg", PYTHONIOENCODING="utf-8"))
+    packed = time.time()
     while True:
         try:
-            code = p.wait(timeout=30)
+            code = p.wait(timeout=min(30, C["every"] or 30))
             break
         except subprocess.TimeoutExpired:
+            if C["every"] and time.time() - packed >= C["every"]:
+                packed = time.time()
+                try:
+                    pack(BASE + "/kr_partial.zip.tmp", C["max_bytes"])
+                    os.replace(BASE + "/kr_partial.zip.tmp", BASE + "/kr_partial.zip")
+                    KEPT["partial_time"] = packed
+                except OSError as e:            # a failed partial copy must not end the job
+                    print("partial zip failed:", e)
             mark("running")
-with zipfile.ZipFile(BASE + "/kr_result.zip", "w", zipfile.ZIP_DEFLATED) as z:
-    for folder, _, names in os.walk(OUT):
-        for name in names:
-            path = os.path.join(folder, name)
-            rel = os.path.relpath(path, OUT).replace(os.sep, "/")
-            if re.match(C["pattern"], rel):
-                z.write(path, rel)
+pack(BASE + "/kr_result.zip")
 mark("error" if code else "complete")
 '''
+
+
+def _bad_settings(settings):
+    every, max_mb = settings["colab_partial_every"], settings["colab_partial_max_mb"]
+    if not (isinstance(every, (int, float)) and every >= 0):
+        return "colab_partial_every must be a number of seconds >= 0"
+    if not (isinstance(max_mb, (int, float)) and 0 < max_mb < float("inf")):
+        return "colab_partial_max_mb must be a number > 0"
+    return ""
 
 
 def check(project, cfg):
@@ -52,7 +81,7 @@ def check(project, cfg):
         return "Kaggle datasets and competitions are not available on Colab; let your code download the data"
     if cfg["tracking"] != "local":
         return 'Colab jobs need "tracking": "local": the Colab sign-in stays on your computer'
-    return ""
+    return _bad_settings(cfg)
 
 
 def describe(user, slug):
@@ -103,24 +132,29 @@ def _gone(slug, text):
 def push(package, request, user, accelerator, notify=None):
     """Create a VM, upload main.py and start it. Returns (ok, text). If anything fails, the VM is stopped again."""
     slug = request["slug"]
+    if problem := _bad_settings(request["settings"]):       # config.json may have changed since the job was queued
+        return False, problem
     ok, text = release(user, slug)                          # a VM left over from an interrupted send
     if not ok:
         return False, text
     code, text = _cli("new", "-s", slug, *(["--gpu", accelerator] if request["gpu"] else []), timeout=1200)
     ok = not code
     if ok:
-        ok, text = _start(Path(package), slug, request["pattern"])
+        ok, text = _start(Path(package), request)
     if not ok:
         release(user, slug)
     return ok, text
 
 
-def _start(package, slug, pattern):
+def _start(package, request):
+    slug, settings = request["slug"], request["settings"]
     code, text = _cli("upload", "-s", slug, str(package / "main.py"), "content/kr_main.py")
     if code:
         return False, text
     launcher, log = package / "colab_launcher.py", package / "colab.log"
-    launcher.write_text(LAUNCHER.format(config=json.dumps({"slug": slug, "pattern": pattern})), encoding="utf-8")
+    config = {"slug": slug, "pattern": request["pattern"], "every": settings["colab_partial_every"],
+              "max_bytes": int(settings["colab_partial_max_mb"] * 1024 * 1024)}
+    launcher.write_text(LAUNCHER.format(config=json.dumps(config)), encoding="utf-8")
     # 'colab exec' waits for the job, so it runs on its own; the VM keeps working even if this process dies.
     detach = {"creationflags": subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" \
         else {"start_new_session": True}
@@ -178,6 +212,32 @@ def pull(user, slug, dest, pattern):
         except (OSError, zipfile.BadZipFile):
             return []
     return sorted(p.relative_to(dest).as_posix() for p in dest.rglob("*") if p.is_file())
+
+
+def pull_partial(user, slug, dest, since):
+    """Download the partial results of a running job if newer than since (VM clock). Returns (stamp, file names);
+    (since, []) and dest untouched when there is nothing new or it cannot be read."""
+    st, _ = _read_status(slug)
+    stamp = st.get("partial_time", 0) if st else 0
+    if stamp <= since:
+        return since, []
+    dest = Path(dest)
+    dest.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:       # same drive as dest: each file is moved in one step
+        f, new = Path(tmp) / "partial.zip", Path(tmp) / "files"
+        code, _ = _cli("download", "-s", slug, "content/kr_partial.zip", str(f), timeout=3600)
+        if code:
+            return since, []
+        try:
+            with zipfile.ZipFile(f) as z:
+                z.extractall(new)                                   # all of it must be readable before dest changes
+            files = sorted(p.relative_to(new).as_posix() for p in new.rglob("*") if p.is_file())
+            for rel in files:
+                (dest / rel).parent.mkdir(parents=True, exist_ok=True)
+                os.replace(new / rel, dest / rel)
+        except (OSError, zipfile.BadZipFile, zlib.error):          # also a file the user has open on Windows: next round
+            return since, []
+    return stamp, files
 
 
 def release(user, slug):

@@ -273,6 +273,8 @@ def refresh(cfg, st):
             r["status"] = "waiting"
             yield f"{m}: interrupted while sending, starting over"
         elif s == "lost":
+            if "partial_at" in r:
+                text += f"; partial results from {time.strftime('%H:%M', time.localtime(r['partial_at']))} are in output/"
             r.update(status="error", last_error=text, finished_at=now(), release=True)
             yield f"{m}: error ({text})"
         elif s in ("unknown", "absent"):
@@ -290,6 +292,12 @@ def refresh(cfg, st):
             yield f"{m}: {s}"
         else:
             r["status"] = s
+            if s == "running":
+                stamp, files = backend.pull_partial(cfg["kaggle_user"], r["slug"], RUNS / st["task"] / m / "output",
+                                                    r.get("partial_at", 0))
+                if files:
+                    r.update(partial_at=stamp, partial_files=files)
+                    yield f"{m}: partial results ({len(files)} files)"
     save_state(st)                                          # results are safe before any VM is deleted
     for m, r in st["methods"].items():
         if r.get("release"):
@@ -312,7 +320,7 @@ def send(cfg, st, slots):
                       "slug": r["slug"], "token": os.environ["GH_DISPATCH_TOKEN"]}
         r["status"] = "sending"
         save_state(st)                                      # if we stop here, the next round asks first instead of sending twice
-        ok, text = backend.push(RUNS / st["task"] / m / "package", {**r, "pattern": output_pattern(r)}, cfg["kaggle_user"], accelerator(cfg, name), notify)
+        ok, text = backend.push(RUNS / st["task"] / m / "package", {**r, "pattern": output_pattern(r), "settings": {k: cfg[k] for k in backend.DEFAULTS}}, cfg["kaggle_user"], accelerator(cfg, name), notify)
         r.pop("last_error", None)
         if ok:
             r.update(status="queued", sent_at=now())

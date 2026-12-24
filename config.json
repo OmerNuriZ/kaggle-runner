@@ -4,5 +4,7 @@
  "max_parallel": 2,
  "colab_gpu": "T4",
  "colab_max_parallel": 1,
+ "colab_partial_every": 600,
+ "colab_partial_max_mb": 10,
  "tracking": "local"
 }

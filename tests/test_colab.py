@@ -1,10 +1,12 @@
 """Colab jobs through the real CLI, against a fake `colab` command. The fake runs the real launcher locally,
 so the generated code, the finish marker and the result archive are exercised. No account or network is touched."""
-import json, os, sys, time, unittest
+import json, os, subprocess, sys, time, unittest, zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_runner import Base, write
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from colab_backend import LAUNCHER
 
 FAKE_COLAB = r'''
 import json, os, pathlib, shutil, subprocess, sys
@@ -234,12 +236,175 @@ class ColabTest(Base):
         self.assertTrue((out / "lora/a.bin").exists())
         self.assertFalse((out / "ckpt.bin").exists())
 
+    def test_running_job_writes_small_files_to_a_partial_zip(self):
+        self.config(colab_partial_every=1, colab_partial_max_mb=1)
+        write(self.home / "projects/demo/project.json", {"kernel_prefix": "kr", "outputs": ["big.bin"]})
+        self.slow_job()
+        job = self.home / "projects/demo/run_job.py"
+        job.write_text(job.read_text().replace("    while", "    (out / 'train.log').write_text('step 1')\n"
+                       "    (out / 'big.bin').write_bytes(bytes(2 * 1024 * 1024))\n    while"))
+        self.on_colab("c")
+        self.tick(); self.tick()
+        vm = self.fake / "colab/kr-t-c"
+        for _ in range(100):
+            if "partial_time" in (vm / "kr_status.json").read_text():
+                break
+            time.sleep(0.1)
+        self.assertIsInstance(json.loads((vm / "kr_status.json").read_text())["partial_time"], float)
+        with zipfile.ZipFile(vm / "kr_partial.zip") as z:
+            names = set(z.namelist())
+        self.assertLessEqual({"train.log", "kr-t-c.log"}, names)
+        self.assertNotIn("big.bin", names)
+
+    def test_partial_zip_can_be_turned_off(self):
+        """Runs the launcher with a job whose first wait times out at once, so no 30 s pass before the check."""
+        vm = self.tmp / "vm"
+        vm.mkdir()
+        config = json.dumps({"slug": "s", "pattern": ".*", "every": 0, "max_bytes": 100})
+        stub = """
+import subprocess
+class Popen:
+    waits = 0
+    def __init__(self, *a, **kw): pass
+    def wait(self, timeout):
+        Popen.waits += 1
+        if Popen.waits == 1: raise subprocess.TimeoutExpired("job", timeout)
+        return 0
+subprocess.Popen = Popen
+"""
+        code = stub + LAUNCHER.format(config=config).replace("/content", vm.as_posix()) + "\nprint(Popen.waits)\n"
+        r = subprocess.run([sys.executable, "-"], input=code.encode(), capture_output=True)
+        self.assertEqual(r.stdout.split(), [b"2"], r.stderr)    # the timeout branch was taken once
+        self.assertTrue((vm / "kr_result.zip").exists())
+        self.assertFalse((vm / "kr_partial.zip").exists())
+
+    def partial_job(self, every=1):
+        """A slow job that writes a log file; returns once it is running."""
+        self.config(colab_partial_every=every)
+        self.slow_job()
+        job = self.home / "projects/demo/run_job.py"
+        job.write_text(job.read_text().replace("    while", "    (out / 'train.log').write_text('step 1')\n    while"))
+        self.on_colab("c")
+        self.tick(); self.tick()
+
+    def wait_for_partial(self):
+        for _ in range(60):
+            self.tick()
+            if "partial_files" in self.state()["methods"]["c"]:
+                return
+            time.sleep(0.1)
+        self.fail(f"no partial results: {self.state()}")
+
+    def test_partial_results_come_back_while_the_job_runs(self):
+        self.partial_job()
+        self.wait_for_partial()
+        r = self.state()["methods"]["c"]
+        self.assertEqual(r["status"], "running")
+        self.assertIn("train.log", r["partial_files"])
+        self.assertEqual((self.home / "runs/t/c/output/train.log").read_text(), "step 1")
+
+    def test_lost_vm_keeps_the_last_partial_results(self):
+        self.partial_job()
+        self.wait_for_partial()
+        write(self.fake / "gone", "")
+        self.tick()
+        r = self.state()["methods"]["c"]
+        self.assertEqual(r["status"], "error")
+        self.assertIn("partial results from", r["last_error"])
+        self.assertTrue((self.home / "runs/t/c/output/train.log").exists())
+
+    def test_lost_vm_without_partial_says_nothing_about_partial(self):
+        self.partial_job(every=0)
+        write(self.fake / "gone", "")
+        self.tick()
+        r = self.state()["methods"]["c"]
+        self.assertEqual(r["status"], "error")
+        self.assertNotIn("partial", r["last_error"])
+
+    def test_broken_partial_zip_keeps_the_old_files(self):
+        """every=600: the launcher writes no partial zip and reports only every 30 s, so the test can play its part."""
+        self.partial_job(every=600)
+        vm = self.fake / "colab/kr-t-c"
+
+        def publish(stamp, text, broken=False):
+            with zipfile.ZipFile(vm / "kr_partial.zip", "w") as z:     # stored, so the bytes can be damaged below
+                z.writestr("train.log", text)
+                z.writestr("z.log", "AAAA")
+            if broken:                                                  # opens fine, fails on the second file
+                p = vm / "kr_partial.zip"
+                p.write_bytes(p.read_bytes().replace(b"AAAA", b"BBBB"))
+            write(vm / "kr_status.json", {"state": "running", "time": time.time(), "partial_time": stamp})
+            self.tick()
+            return (self.home / "runs/t/c/output/train.log").read_text()
+
+        self.assertEqual(publish(100.0, "one"), "one")
+        self.assertEqual(publish(100.0, "same stamp"), "one")           # not newer: not fetched again
+        self.assertEqual(publish(200.0, "two", broken=True), "one")
+        self.assertEqual(self.state()["methods"]["c"]["partial_at"], 100.0)
+        self.assertEqual(publish(300.0, "three"), "three")
+
+    def test_short_job_has_no_partial_and_its_final_result(self):
+        self.config(colab_partial_every=600)
+        self.on_colab("c")
+        self.until("complete")
+        self.assertNotIn("partial_files", self.state()["methods"]["c"])
+        self.assertTrue((self.home / "runs/t/c/output/metrics.json").exists())
+
+    def test_finished_job_does_not_fetch_partial_again(self):
+        self.partial_job()
+        self.wait_for_partial()
+        self.let_jobs_end()
+        self.until("complete")
+        before = len(self.calls("download"))
+        self.tick(); self.tick()
+        self.assertEqual(len(self.calls("download")), before)
+
     def test_what_colab_cannot_do_is_refused(self):
         write(self.home / "projects/demo/project.json", {"datasets": ["a/b"]})
         self.assertIn("datasets", self.on_colab("c", ok=False))
         write(self.home / "projects/demo/project.json", {})
         self.config(tracking="github")
         self.assertIn("local", self.on_colab("c", ok=False))
+
+    def test_bad_partial_settings_are_refused(self):
+        for key, value in (("colab_partial_every", -5), ("colab_partial_every", "10m"),
+                           ("colab_partial_max_mb", "10"), ("colab_partial_max_mb", 0)):
+            self.config(**{"colab_partial_every": 600, "colab_partial_max_mb": 10, key: value})
+            self.assertIn(key, self.on_colab("c", ok=False))
+        self.assertFalse((self.home / "runs").exists())
+        self.assertEqual(self.calls("new"), [])
+        self.config(colab_partial_max_mb=10)
+        self.on_colab("c")
+        self.config(colab_partial_max_mb="big")            # edited after queuing: still no VM
+        self.tick()
+        self.assertEqual(self.calls("new"), [])
+        self.assertIn("colab_partial_max_mb", self.state()["methods"]["c"]["last_error"])
+
+    def test_unzippable_file_does_not_end_a_running_job(self):
+        """zipfile refuses a file dated before 1980; the date is fixed before the final pack, which must not skip files."""
+        vm = self.tmp / "vm"
+        write(vm / "kr_out/old.log", "x")
+        os.utime(vm / "kr_out/old.log", (0, 0))
+        config = json.dumps({"slug": "s", "pattern": ".*", "every": 0.01, "max_bytes": 100})
+        stub = f"""
+import os, subprocess, time
+class Popen:
+    waits = 0
+    def __init__(self, *a, **kw): pass
+    def wait(self, timeout):
+        Popen.waits += 1
+        if Popen.waits == 1:
+            time.sleep(0.1)
+            raise subprocess.TimeoutExpired("job", timeout)
+        os.utime({str(vm / "kr_out/old.log")!r})
+        return 0
+subprocess.Popen = Popen
+"""
+        code = stub + LAUNCHER.format(config=config).replace("/content", vm.as_posix())
+        r = subprocess.run([sys.executable, "-"], input=code.encode(), capture_output=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue((vm / "kr_partial.zip").exists())        # the partial pack skipped the file and went on
+        self.assertTrue((vm / "kr_result.zip").exists())
 
     def test_signed_out_is_a_clear_failure(self):
         self.on_colab("c")

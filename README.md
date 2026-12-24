@@ -95,7 +95,8 @@ How it differs from Kaggle:
 
 - **Nothing stays on Colab.** `watch` downloads the metrics, logs and your `outputs` patterns, then deletes the VM. Add models or checkpoints to `outputs` (e.g. `["lora/*"]`) or they are lost.
 - `watch` downloads the results, so run it again before Colab's time limit ends (at most 12 hours, often less on the free plan). The job itself keeps going while `watch` is stopped.
-- If Colab takes the VM away, the job becomes `error` and is not sent again by itself.
+- While a job runs, `watch` also fetches its small result files (metrics, logs, `outputs` matches up to `colab_partial_max_mb`, default 10) into `output/`, at most every `colab_partial_every` seconds (default 600; 0 = off). Larger files, such as models, only come with the final result, and a file that was still being written may end in a cut-off line.
+- If Colab takes the VM away, the job becomes `error` and is not sent again by itself. The last partial results stay in `output/`.
 - GPUs are not guaranteed. When Colab refuses one, the job waits 10 minutes and tries again. The free plan gives priority to people working in notebooks; read the [Colab FAQ](https://research.google.com/colaboratory/faq.html) before relying on it.
 - `colab_gpu` (default `T4`) and `colab_max_parallel` (default 1) are set in `config.json`.
 - Kaggle `datasets`, `competitions` and GitHub tracking do not work with Colab jobs.
