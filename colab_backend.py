@@ -132,11 +132,11 @@ def _gone(slug, text):
 def push(package, request, user, accelerator, notify=None):
     """Create a VM, upload main.py and start it. Returns (ok, text). If anything fails, the VM is stopped again."""
     slug = request["slug"]
-    if problem := _bad_settings(request["settings"]):       # config.json may have changed since the job was queued
-        return False, problem
     ok, text = release(user, slug)                          # a VM left over from an interrupted send
     if not ok:
         return False, text
+    if problem := _bad_settings(request["settings"]):       # config.json may have changed since the job was queued
+        return False, problem
     code, text = _cli("new", "-s", slug, *(["--gpu", accelerator] if request["gpu"] else []), timeout=1200)
     ok = not code
     if ok:

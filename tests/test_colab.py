@@ -380,6 +380,28 @@ subprocess.Popen = Popen
         self.assertEqual(self.calls("new"), [])
         self.assertIn("colab_partial_max_mb", self.state()["methods"]["c"]["last_error"])
 
+    def test_bad_setting_after_interrupted_send_still_stops_the_left_vm(self):
+        """A send cut off after 'colab new' leaves a VM; a bad setting edited in afterwards must not keep it on."""
+        self.on_colab("c")
+        write(self.fake / "crash", "")                      # 'colab new' makes the VM, then the send dies
+        self.env["GITHUB_ACTIONS"] = "true"
+        self.run_cli("tick", ok=False)
+        self.assertEqual(self.states(), {"c": "sending"})
+        self.assertEqual(self.vms(), ["kr-t-c"])            # the VM was left behind
+        del self.env["GITHUB_ACTIONS"]
+        self.config(colab_partial_every=-5)                 # user edits config.json to a bad value
+        self.tick(); self.tick()
+        self.assertEqual(self.vms(), [])                    # left VM stopped although the setting is bad
+        self.assertTrue(self.calls("stop"))                 # the left VM was stopped, not just forgotten
+        self.assertEqual(len(self.calls("new")), 1)         # no new VM with a bad setting
+        st = self.state()["methods"]["c"]
+        self.assertEqual(st["status"], "waiting")
+        self.assertIn("colab_partial_every", st["last_error"])
+        self.config(colab_partial_every=600)                # setting fixed: the job runs normally
+        self.until("complete")
+        self.assertEqual(len(self.calls("new")), 2)
+        self.assertEqual(self.vms(), [])
+
     def test_unzippable_file_does_not_end_a_running_job(self):
         """zipfile refuses a file dated before 1980; the date is fixed before the final pack, which must not skip files."""
         vm = self.tmp / "vm"
